@@ -1,0 +1,71 @@
+name: Build NekoCalculator
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack project
+        run: unzip -q -o project.zip -d project
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Prepare signing
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::KEYSTORE_BASE64 не задан: APK подписан debug-ключом, обновление поверх установленной версии не пройдёт"
+          fi
+
+      - name: Build APK
+        working-directory: project
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="1.0.$GITHUB_RUN_NUMBER"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          gradle assembleRelease --no-daemon \
+            -PappVersionName="$VERSION" \
+            -PappVersionCode="$GITHUB_RUN_NUMBER" \
+            -PgithubRepo="$GITHUB_REPOSITORY"
+
+      - name: Rename APK
+        run: cp project/app/build/outputs/apk/release/app-release.apk "NekoCalculator-$VERSION.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NekoCalculator
+          path: NekoCalculator-*.apk
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: NekoCalculator-*.apk
+          generate_release_notes: true 
